@@ -6,9 +6,14 @@
     let currentSearch = '';
     let currentCategoryFilter = 'all';
     let currentTagFilters = new Set();
+    let currentDateFrom = '';
+    let currentDateTo = '';
     let allTags = new Set();
     let allNotes = [];
     let editingNoteId = null;
+    let debounceTimer = null;
+    let observer = null;
+    let sentinel = null;
 
     const CATEGORIES = [
         { id: 'personal', label: 'Personal', color: '#e74c3c' },
@@ -36,11 +41,15 @@
     const searchInput = document.getElementById('searchInput');
     const tagFilter = document.getElementById('tagFilter');
     const categoryFilter = document.getElementById('categoryFilter');
+    const dateFromInput = document.getElementById('dateFrom');
+    const dateToInput = document.getElementById('dateTo');
     const prevPageBtn = document.getElementById('prevPage');
     const nextPageBtn = document.getElementById('nextPage');
     const pageIndicator = document.getElementById('pageIndicator');
     const loadingSkeleton = document.getElementById('loadingSkeleton');
     const emptyState = document.getElementById('emptyState');
+    const filterChipsContainer = document.getElementById('filterChips');
+    const clearFiltersBtn = document.getElementById('clearFilters');
 
     const noteModal = document.getElementById('noteModal');
     const noteModalTitle = document.getElementById('noteModalTitle');
@@ -61,6 +70,7 @@
             position: fixed; bottom: 20px; right: 20px; padding: 12px 20px;
             border-radius: 4px; color: white; z-index: 10000; animation: slideIn 0.3s ease;
             background: ${type === 'error' ? '#e74c3c' : type === 'success' ? '#27ae60' : '#3498db'};
+            box-shadow: 0 4px 12px rgba(0,0,0,0.15);
         `;
         document.body.appendChild(toast);
         setTimeout(() => {
@@ -80,6 +90,8 @@
         if (searchInput) searchInput.disabled = loading;
         if (tagFilter) tagFilter.disabled = loading;
         if (categoryFilter) categoryFilter.disabled = loading;
+        if (dateFromInput) dateFromInput.disabled = loading;
+        if (dateToInput) dateToInput.disabled = loading;
         if (saveNoteBtn) saveNoteBtn.disabled = loading;
     };
 
@@ -87,175 +99,148 @@
         if (loadingSkeleton) {
             loadingSkeleton.style.display = show ? 'flex' : 'none';
         }
-        if (notesAreaFrame) {
-            notesAreaFrame.style.display = show ? 'none' : 'flex';
-        }
     };
 
     const showEmptyState = (show, message = 'No notes found') => {
         if (emptyState) {
-            emptyState.textContent = message;
-            emptyState.style.display = show ? 'block' : 'none';
+            emptyState.style.display = show ? 'flex' : 'none';
+            const msgEl = emptyState.querySelector('.empty-message');
+            if (msgEl) msgEl.textContent = message;
         }
     };
 
-    const apiRequest = async (url, options = {}) => {
-        const response = await fetch(url, {
-            headers: { 'Content-Type': 'application/json', ...options.headers },
-            ...options
-        });
-        if (!response.ok) {
-            const error = await response.json().catch(() => ({ message: 'Request failed' }));
-            throw new Error(error.message || `HTTP ${response.status}`);
-        }
-        return response.json();
+    const updateURL = () => {
+        const params = new URLSearchParams();
+        if (currentSearch) params.set('q', currentSearch);
+        if (currentCategoryFilter !== 'all') params.set('category', currentCategoryFilter);
+        if (currentTagFilters.size > 0) params.set('tags', Array.from(currentTagFilters).join(','));
+        if (currentDateFrom) params.set('dateFrom', currentDateFrom);
+        if (currentDateTo) params.set('dateTo', currentDateTo);
+        if (currentPage > 1) params.set('page', currentPage.toString());
+        const newUrl = `${window.location.pathname}${params.toString() ? '?' + params.toString() : ''}`;
+        window.history.replaceState({}, '', newUrl);
     };
 
-    const buildQueryString = (params) => {
-        const searchParams = new URLSearchParams();
-        Object.entries(params).forEach(([key, value]) => {
-            if (value !== undefined && value !== null && value !== '') {
-                if (Array.isArray(value)) {
-                    value.forEach(v => searchParams.append(key, v));
-                } else {
-                    searchParams.set(key, value);
-                }
-            }
-        });
-        return searchParams.toString();
+    const parseURL = () => {
+        const params = new URLSearchParams(window.location.search);
+        currentSearch = params.get('q') || '';
+        currentCategoryFilter = params.get('category') || 'all';
+        const tagsParam = params.get('tags');
+        currentTagFilters = tagsParam ? new Set(tagsParam.split(',')) : new Set();
+        currentDateFrom = params.get('dateFrom') || '';
+        currentDateTo = params.get('dateTo') || '';
+        currentPage = parseInt(params.get('page') || '1', 10);
     };
 
-    const loadNotes = async () => {
+    const buildSearchParams = (page = currentPage) => {
+        const params = new URLSearchParams();
+        params.set('page', page.toString());
+        params.set('limit', '20');
+        if (currentSearch) params.set('q', currentSearch);
+        if (currentCategoryFilter !== 'all') params.set('category', currentCategoryFilter);
+        if (currentTagFilters.size > 0) params.set('tags', Array.from(currentTagFilters).join(','));
+        if (currentDateFrom) params.set('dateFrom', currentDateFrom);
+        if (currentDateTo) params.set('dateTo', currentDateTo);
+        return params.toString();
+    };
+
+    const fetchNotes = async (page = 1, append = false) => {
         if (isLoading) return;
         setLoading(true);
-        showSkeleton(true);
-        showEmptyState(false);
+        if (!append) {
+            showSkeleton(true);
+            showEmptyState(false);
+        }
 
         try {
-            const params = {
-                page: currentPage,
-                limit: 12,
-                search: currentSearch || undefined,
-                category: currentCategoryFilter !== 'all' ? currentCategoryFilter : undefined,
-                tags: currentTagFilters.size > 0 ? Array.from(currentTagFilters) : undefined
-            };
-            const queryString = buildQueryString(params);
-            const data = await apiRequest(`${BASE_URL}?${queryString}`);
+            const queryString = buildSearchParams(page);
+            const response = await fetch(`${BASE_URL}/search?${queryString}`);
+            if (!response.ok) throw new Error('Failed to fetch notes');
+            const data = await response.json();
             
-            allNotes = data.notes || [];
             totalPages = data.totalPages || 1;
             currentPage = data.page || 1;
             
-            allTags.clear();
-            allNotes.forEach(note => {
-                (note.tags || []).forEach(tag => allTags.add(tag));
-            });
+            if (!append) {
+                allNotes = data.notes || [];
+                renderNotes(allNotes);
+            } else {
+                allNotes = [...allNotes, ...(data.notes || [])];
+                appendNotes(data.notes || []);
+            }
             
-            updateTagFilterOptions();
-            updateCategoryFilterOptions();
-            renderNotes();
-            updatePagination();
+            updatePaginationUI();
+            updateFilterChips();
+            collectAllTags();
+            updateTagFilterDatalist();
+            
+            if (allNotes.length === 0 && !append) {
+                showEmptyState(true, currentSearch ? `No notes found for "${currentSearch}"` : 'No notes yet. Create your first note!');
+            }
         } catch (error) {
-            showToast(error.message, 'error');
-            showEmptyState(true, 'Failed to load notes');
+            console.error('Fetch notes error:', error);
+            showToast('Failed to load notes', 'error');
+            if (!append) showEmptyState(true, 'Failed to load notes');
         } finally {
             setLoading(false);
             showSkeleton(false);
         }
     };
 
-    const updateTagFilterOptions = () => {
-        if (!tagFilter) return;
-        const currentValues = Array.from(tagFilter.selectedOptions).map(o => o.value);
-        tagFilter.innerHTML = '<option value="">All Tags</option>';
-        Array.from(allTags).sort().forEach(tag => {
-            const option = document.createElement('option');
-            option.value = tag;
-            option.textContent = tag;
-            if (currentValues.includes(tag)) option.selected = true;
-            tagFilter.appendChild(option);
-        });
-    };
-
-    const updateCategoryFilterOptions = () => {
-        if (!categoryFilter) return;
-        const currentValue = categoryFilter.value;
-        categoryFilter.innerHTML = '<option value="all">All Categories</option>';
-        CATEGORIES.forEach(cat => {
-            const option = document.createElement('option');
-            option.value = cat.id;
-            option.textContent = cat.label;
-            categoryFilter.appendChild(option);
-        });
-        categoryFilter.value = currentValue;
-    };
-
-    const renderNotes = () => {
+    const renderNotes = (notes) => {
         if (!notesAreaFrame) return;
-        
-        let filteredNotes = allNotes;
-        
-        if (currentSearch) {
-            const searchLower = currentSearch.toLowerCase();
-            filteredNotes = filteredNotes.filter(note => 
-                note.content.toLowerCase().includes(searchLower) ||
-                (note.tags || []).some(tag => tag.toLowerCase().includes(searchLower)) ||
-                (note.category && note.category.toLowerCase().includes(searchLower))
-            );
-        }
-        
-        if (currentCategoryFilter !== 'all') {
-            filteredNotes = filteredNotes.filter(note => note.category === currentCategoryFilter);
-        }
-        
-        if (currentTagFilters.size > 0) {
-            filteredNotes = filteredNotes.filter(note => 
-                (note.tags || []).some(tag => currentTagFilters.has(tag))
-            );
-        }
-
-        if (filteredNotes.length === 0) {
-            notesAreaFrame.innerHTML = '';
-            showEmptyState(true, currentSearch || currentCategoryFilter !== 'all' || currentTagFilters.size > 0 
-                ? 'No notes match your filters' 
-                : 'No notes yet. Create your first note!');
-            return;
-        }
-
-        showEmptyState(false);
-        notesAreaFrame.innerHTML = filteredNotes.map(note => createNoteCard(note)).join('');
-        attachNoteCardEvents();
+        notesAreaFrame.innerHTML = '';
+        notes.forEach(note => notesAreaFrame.appendChild(createNoteElement(note)));
+        setupInfiniteScroll();
     };
 
-    const createNoteCard = (note) => {
-        const category = CATEGORIES.find(c => c.id === note.category) || CATEGORIES[4];
-        const tags = (note.tags || []).slice(0, 5);
-        const hasMoreTags = (note.tags || []).length > 5;
-        const createdDate = new Date(note.createdAt).toLocaleDateString();
-        const updatedDate = new Date(note.updatedAt).toLocaleDateString();
+    const appendNotes = (notes) => {
+        if (!notesAreaFrame) return;
+        notes.forEach(note => notesAreaFrame.appendChild(createNoteElement(note)));
+    };
+
+    const createNoteElement = (note) => {
+        const noteEl = document.createElement('div');
+        noteEl.className = 'note-card';
+        noteEl.dataset.id = note.id;
+        noteEl.style.borderLeftColor = note.color || '#3498db';
         
-        return `
-            <article class="note-card" data-id="${note.id}" style="border-left-color: ${note.color || category.color}">
-                <div class="note-header">
-                    <span class="category-badge" style="background: ${category.color}">${category.label}</span>
-                    <div class="note-actions">
-                        <button class="btn-icon edit-note" aria-label="Edit note" title="Edit">✏️</button>
-                        <button class="btn-icon delete-note" aria-label="Delete note" title="Delete">🗑️</button>
-                    </div>
+        const tagsHtml = (note.tags || []).map(tag => 
+            `<span class="note-tag" style="background: ${getTagColor(tag)}">${escapeHtml(tag)}</span>`
+        ).join('');
+        
+        const category = CATEGORIES.find(c => c.id === note.category) || CATEGORIES[4];
+        const date = new Date(note.updatedAt || note.createdAt).toLocaleDateString(undefined, {
+            year: 'numeric', month: 'short', day: 'numeric'
+        });
+        
+        noteEl.innerHTML = `
+            <div class="note-header">
+                <h3 class="note-title">${escapeHtml(note.title || 'Untitled')}</h3>
+                <span class="note-category" style="background: ${category.color}">${category.label}</span>
+            </div>
+            <div class="note-content">${escapeHtml(note.content || '').substring(0, 200)}${(note.content || '').length > 200 ? '...' : ''}</div>
+            <div class="note-tags">${tagsHtml}</div>
+            <div class="note-footer">
+                <span class="note-date">${date}</span>
+                <div class="note-actions">
+                    <button class="btn-icon edit-note" aria-label="Edit note" title="Edit">✏️</button>
+                    <button class="btn-icon delete-note" aria-label="Delete note" title="Delete">🗑️</button>
                 </div>
-                <div class="note-content">${escapeHtml(note.content)}</div>
-                ${tags.length > 0 ? `
-                    <div class="note-tags">
-                        ${tags.map(tag => `<span class="tag-pill">${escapeHtml(tag)}</span>`).join('')}
-                        ${hasMoreTags ? `<span class="tag-pill tag-more">+${(note.tags || []).length - 5}</span>` : ''}
-                    </div>
-                ` : ''}
-                <div class="note-footer">
-                    <span class="note-date">Created: ${createdDate}</span>
-                    ${updatedDate !== createdDate ? `<span class="note-date">Updated: ${updatedDate}</span>` : ''}
-                </div>
-            </article>
+            </div>
         `;
+        
+        noteEl.querySelector('.edit-note').addEventListener('click', (e) => {
+            e.stopPropagation();
+            openEditModal(note);
+        });
+        noteEl.querySelector('.delete-note').addEventListener('click', (e) => {
+            e.stopPropagation();
+            deleteNote(note.id);
+        });
+        noteEl.addEventListener('click', () => openViewModal(note));
+        
+        return noteEl;
     };
 
     const escapeHtml = (text) => {
@@ -264,170 +249,144 @@
         return div.innerHTML;
     };
 
-    const attachNoteCardEvents = () => {
-        document.querySelectorAll('.edit-note').forEach(btn => {
-            btn.addEventListener('click', (e) => {
-                e.stopPropagation();
-                const card = e.target.closest('.note-card');
-                openEditModal(card.dataset.id);
-            });
+    const getTagColor = (tag) => {
+        let hash = 0;
+        for (let i = 0; i < tag.length; i++) hash = tag.charCodeAt(i) + ((hash << 5) - hash);
+        const hue = Math.abs(hash) % 360;
+        return `hsl(${hue}, 65%, 85%)`;
+    };
+
+    const updatePaginationUI = () => {
+        if (pageIndicator) pageIndicator.textContent = `Page ${currentPage} of ${totalPages}`;
+        if (prevPageBtn) prevPageBtn.disabled = currentPage <= 1 || isLoading;
+        if (nextPageBtn) nextPageBtn.disabled = currentPage >= totalPages || isLoading;
+    };
+
+    const updateFilterChips = () => {
+        if (!filterChipsContainer) return;
+        filterChipsContainer.innerHTML = '';
+        
+        if (currentSearch) {
+            filterChipsContainer.appendChild(createFilterChip('search', `Search: "${currentSearch}"`, () => {
+                currentSearch = '';
+                if (searchInput) searchInput.value = '';
+                currentPage = 1;
+                fetchNotes(1);
+                updateURL();
+            }));
+        }
+        
+        if (currentCategoryFilter !== 'all') {
+            const cat = CATEGORIES.find(c => c.id === currentCategoryFilter);
+            filterChipsContainer.appendChild(createFilterChip('category', cat ? cat.label : currentCategoryFilter, () => {
+                currentCategoryFilter = 'all';
+                if (categoryFilter) categoryFilter.value = 'all';
+                currentPage = 1;
+                fetchNotes(1);
+                updateURL();
+            }, cat?.color));
+        }
+        
+        currentTagFilters.forEach(tag => {
+            filterChipsContainer.appendChild(createFilterChip('tag', tag, () => {
+                currentTagFilters.delete(tag);
+                currentPage = 1;
+                fetchNotes(1);
+                updateURL();
+            }, getTagColor(tag)));
         });
         
-        document.querySelectorAll('.delete-note').forEach(btn => {
-            btn.addEventListener('click', (e) => {
-                e.stopPropagation();
-                const card = e.target.closest('.note-card');
-                deleteNote(card.dataset.id);
-            });
+        if (currentDateFrom) {
+            filterChipsContainer.appendChild(createFilterChip('dateFrom', `From: ${currentDateFrom}`, () => {
+                currentDateFrom = '';
+                if (dateFromInput) dateFromInput.value = '';
+                currentPage = 1;
+                fetchNotes(1);
+                updateURL();
+            }));
+        }
+        
+        if (currentDateTo) {
+            filterChipsContainer.appendChild(createFilterChip('dateTo', `To: ${currentDateTo}`, () => {
+                currentDateTo = '';
+                if (dateToInput) dateToInput.value = '';
+                currentPage = 1;
+                fetchNotes(1);
+                updateURL();
+            }));
+        }
+        
+        if (clearFiltersBtn) {
+            clearFiltersBtn.style.display = (currentSearch || currentCategoryFilter !== 'all' || currentTagFilters.size > 0 || currentDateFrom || currentDateTo) ? 'inline-flex' : 'none';
+        }
+    };
+
+    const createFilterChip = (type, label, onRemove, color) => {
+        const chip = document.createElement('span');
+        chip.className = 'filter-chip';
+        chip.style.borderColor = color || '#3498db';
+        chip.innerHTML = `
+            <span style="color: ${color || '#3498db'}">${escapeHtml(label)}</span>
+            <button class="chip-remove" aria-label="Remove filter">×</button>
+        `;
+        chip.querySelector('.chip-remove').addEventListener('click', onRemove);
+        return chip;
+    };
+
+    const collectAllTags = () => {
+        allTags.clear();
+        allNotes.forEach(note => {
+            (note.tags || []).forEach(tag => allTags.add(tag));
         });
     };
 
-    const openCreateModal = () => {
-        editingNoteId = null;
-        noteModalTitle.textContent = 'Create Note';
-        noteContent.value = '';
-        noteCategory.value = 'personal';
-        noteTags.value = '';
-        noteColor.value = '#3498db';
-        updateTagValidation('');
-        noteModal.style.display = 'flex';
-        noteContent.focus();
-        document.body.style.overflow = 'hidden';
-    };
-
-    const openEditModal = async (noteId) => {
-        try {
-            const note = await apiRequest(`${BASE_URL}/${noteId}`);
-            editingNoteId = noteId;
-            noteModalTitle.textContent = 'Edit Note';
-            noteContent.value = note.content;
-            noteCategory.value = note.category || 'personal';
-            noteTags.value = (note.tags || []).join(', ');
-            noteColor.value = note.color || '#3498db';
-            updateTagValidation(noteTags.value);
-            noteModal.style.display = 'flex';
-            noteContent.focus();
-            document.body.style.overflow = 'hidden';
-        } catch (error) {
-            showToast(error.message, 'error');
+    const updateTagFilterDatalist = () => {
+        if (!tagFilter) return;
+        let datalist = document.getElementById('tagDatalist');
+        if (!datalist) {
+            datalist = document.createElement('datalist');
+            datalist.id = 'tagDatalist';
+            tagFilter.parentNode.appendChild(datalist);
+            tagFilter.setAttribute('list', 'tagDatalist');
         }
+        datalist.innerHTML = Array.from(allTags).sort().map(tag => `<option value="${escapeHtml(tag)}">`).join('');
     };
 
-    const closeModal = () => {
-        noteModal.style.display = 'none';
-        document.body.style.overflow = '';
-        editingNoteId = null;
+    const debouncedSearch = (value) => {
+        clearTimeout(debounceTimer);
+        debounceTimer = setTimeout(() => {
+            currentSearch = value.trim();
+            currentPage = 1;
+            fetchNotes(1);
+            updateURL();
+        }, 300);
     };
 
-    const updateTagValidation = (value) => {
-        if (!tagValidation) return;
-        const tags = parseTags(value);
-        const errors = [];
+    const setupInfiniteScroll = () => {
+        if (observer) observer.disconnect();
+        if (sentinel) sentinel.remove();
         
-        if (tags.length > MAX_TAGS) {
-            errors.push(`Maximum ${MAX_TAGS} tags allowed`);
-        }
+        sentinel = document.createElement('div');
+        sentinel.id = 'scroll-sentinel';
+        sentinel.style.cssText = 'height: 20px;';
+        notesAreaFrame.appendChild(sentinel);
         
-        const longTags = tags.filter(t => t.length > MAX_TAG_LENGTH);
-        if (longTags.length > 0) {
-            errors.push(`Tags must be ${MAX_TAG_LENGTH} characters or less`);
-        }
-        
-        const duplicates = tags.filter((tag, index) => tags.indexOf(tag) !== index);
-        if (duplicates.length > 0) {
-            errors.push('Duplicate tags are not allowed');
-        }
-        
-        if (errors.length > 0) {
-            tagValidation.textContent = errors.join('; ');
-            tagValidation.className = 'validation-error';
-            noteTags.classList.add('invalid');
-        } else {
-            tagValidation.textContent = `${tags.length}/${MAX_TAGS} tags`;
-            tagValidation.className = 'validation-info';
-            noteTags.classList.remove('invalid');
-        }
-    };
-
-    const parseTags = (value) => {
-        return value
-            .split(',')
-            .map(tag => tag.trim())
-            .filter(tag => tag.length > 0);
-    };
-
-    const validateTags = (value) => {
-        const tags = parseTags(value);
-        if (tags.length > MAX_TAGS) return false;
-        if (tags.some(tag => tag.length > MAX_TAG_LENGTH)) return false;
-        const uniqueTags = new Set(tags);
-        return uniqueTags.size === tags.length;
-    };
-
-    const saveNote = async () => {
-        const content = noteContent.value.trim();
-        if (!content) {
-            showToast('Note content cannot be empty', 'error');
-            noteContent.focus();
-            return;
-        }
-
-        const tagsValue = noteTags.value.trim();
-        if (!validateTags(tagsValue)) {
-            showToast('Please fix tag validation errors', 'error');
-            return;
-        }
-
-        const tags = parseTags(tagsValue);
-        const category = noteCategory.value;
-        const color = noteColor.value;
-
-        setLoading(true);
-        try {
-            if (editingNoteId) {
-                await apiRequest(`${BASE_URL}/${editingNoteId}`, {
-                    method: 'PUT',
-                    body: JSON.stringify({ content, category, tags, color })
-                });
-                showToast('Note updated successfully', 'success');
-            } else {
-                await apiRequest(BASE_URL, {
-                    method: 'POST',
-                    body: JSON.stringify({ content, category, tags, color })
-                });
-                showToast('Note created successfully', 'success');
+        observer = new IntersectionObserver((entries) => {
+            if (entries[0].isIntersecting && !isLoading && currentPage < totalPages) {
+                currentPage++;
+                fetchNotes(currentPage, true);
             }
-            closeModal();
-            await loadNotes();
-        } catch (error) {
-            showToast(error.message, 'error');
-        } finally {
-            setLoading(false);
-        }
+        }, { rootMargin: '100px', threshold: 0.1 });
+        
+        observer.observe(sentinel);
     };
 
-    const deleteNote = async (noteId) => {
-        if (!confirm('Are you sure you want to delete this note?')) return;
-        
-        setLoading(true);
-        try {
-            await apiRequest(`${BASE_URL}/${noteId}`, { method: 'DELETE' });
-            showToast('Note deleted', 'success');
-            await loadNotes();
-        } catch (error) {
-            showToast(error.message, 'error');
-        } finally {
-            setLoading(false);
+    const handleKeyboardShortcut = (e) => {
+        if ((e.metaKey || e.ctrlKey) && e.key === 'k') {
+            e.preventDefault();
+            if (searchInput) {
+                searchInput.focus();
+                searchInput.select();
+            }
         }
-    };
-
-    const deleteAllNotes = async () => {
-        if (!confirm('Are you sure you want to delete ALL notes? This cannot be undone.')) return;
-        
-        setLoading(true);
-        try {
-            await apiRequest(BASE_URL, { method: 'DELETE' });
-            showToast('All notes deleted', 'success');
-            await loadNotes();
-        } catch (error) {
-            showToast(error.message, 'error');
+        if (e
