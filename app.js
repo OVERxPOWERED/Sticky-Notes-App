@@ -7,6 +7,7 @@ import { swaggerSpec } from './docs/swagger.js';
 import notesRouter from './routes/notes.routes.js';
 import healthRouter from './routes/health.routes.js';
 import cacheMiddleware from './middleware/cache.js';
+import tracingMiddleware from './middleware/tracing.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -22,6 +23,8 @@ app.use(cors({
 app.use(express.json());
 
 app.use(express.static(frontendPath));
+
+app.use(tracingMiddleware);
 
 app.use('/', healthRouter);
 
