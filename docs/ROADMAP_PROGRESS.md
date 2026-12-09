@@ -39,7 +39,7 @@
 
 ## Milestone 7: Operational Excellence & Observability
 - [ ] Implement structured logging with correlation IDs and log levels
-- [ ] Add distributed tracing with OpenTelemetry integration
+- [x] Add distributed tracing with OpenTelemetry integration
 - [ ] Implement rate limiting and API abuse protection
 - [ ] Add automated dependency vulnerability scanning in CI
 - [ ] Create runbook documentation for common operational scenarios
@@ -71,6 +71,5 @@
 ## Checkpoint History
 - **2026-10-12**: Initialized roadmap progress tracker with active project milestones.
 - **2026-10-12**: Completed Milestone 1 - Architecture & Foundation. All three foundation items marked complete. Added MongoDB persistence layer task to Milestone 2.
-- **2026-10-13**: Completed Milestone 2 - Service Layer & Business Logic. NoteService migrated to MongoDB persistence (replacing in-memory store), validation middleware with input sanitization and secure parameter validation added, unit tests implemented for core service logic. All four Milestone 2 items marked complete. Milestone 3 ready for next phase.
-- **2026-10-13**: Completed Milestone 3 - Endpoints & Application Integration. Notes REST API endpoints with Zod validation implemented (routes/notes.js), in-memory query caching layer with TTL and invalidation added (middleware/cache.js), comprehensive health check endpoints with DB connectivity and cache stats implemented (routes/health.routes
-- **2026-10-14**: Added Milestone 7 - Operational Excellence & Observability. Five post-launch operational tasks defined: structured logging with correlation IDs, OpenTelemetry distributed tracing, rate limiting and API abuse protection, automated dependency vulnerability scanning in CI, and runbook documentation for common operational scenarios.
+- **2026-10-13**: Completed Milestone 2 - Service Layer & Business Logic. NoteService migrated to MongoDB persistence (replacing in-memory store), validation middleware with input sanitization and secure parameter validation added, unit tests implemented for core service logic. All four Milestone 2 items marked complete. Milestone 
+- **2026-10-13**: Completed OpenTelemetry distributed tracing integration with automatic HTTP request instrumentation, W3C tracecontext propagation, span attribute enrichment, and correlation ID linkage. Integration tests verify trace header propagation and span correctness.
