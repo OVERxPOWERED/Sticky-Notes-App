@@ -10,21 +10,15 @@ class LoggingService {
       name: serviceName,
       level: this.logLevel,
       formatters: {
-        level: (label) => {
-          return { level: label.toUpperCase() };
-        },
-        bindings: (bindings) => {
-          return {
-            service: serviceName,
-            pid: bindings.pid,
-            hostname: bindings.hostname
-          };
-        }
+        level: (label) => ({ level: label.toUpperCase() }),
+        bindings: (bindings) => ({
+          service: serviceName,
+          pid: bindings.pid,
+          hostname: bindings.hostname
+        })
       },
       timestamp: pino.stdTimeFunctions.isoTime,
-      base: {
-        service: serviceName
-      }
+      base: { service: serviceName }
     });
   }
 
@@ -41,33 +35,14 @@ class LoggingService {
     };
   }
 
-  info(message, meta = {}) {
-    this.logger.info(meta, message);
-  }
+  info(message, meta = {}) { this.logger.info(meta, message); }
+  warn(message, meta = {}) { this.logger.warn(meta, message); }
+  error(message, meta = {}) { this.logger.error(meta, message); }
+  debug(message, meta = {}) { this.logger.debug(meta, message); }
+  fatal(message, meta = {}) { this.logger.fatal(meta, message); }
+  trace(message, meta = {}) { this.logger.trace(meta, message); }
 
-  warn(message, meta = {}) {
-    this.logger.warn(meta, message);
-  }
-
-  error(message, meta = {}) {
-    this.logger.error(meta, message);
-  }
-
-  debug(message, meta = {}) {
-    this.logger.debug(meta, message);
-  }
-
-  fatal(message, meta = {}) {
-    this.logger.fatal(meta, message);
-  }
-
-  trace(message, meta = {}) {
-    this.logger.trace(meta, message);
-  }
-
-  getLogger() {
-    return this.logger;
-  }
+  getLogger() { return this.logger; }
 
   setLevel(level) {
     this.logLevel = level;
@@ -110,51 +85,20 @@ function createRequestLogger(loggingService) {
       
       const logMeta = {
         statusCode: res.statusCode,
-        durationMs: Math.round(durationMs * 100) / 100,
-        contentLength: res.getHeader('content-length') || (body ? Buffer.byteLength(body) : 0)
+        durationMs: Math.round(durationMs * 100) / 100
       };
-
-      if (res.statusCode >= 500) {
-        requestLogger.error('Request completed with server error', logMeta);
-      } else if (res.statusCode >= 400) {
-        requestLogger.warn('Request completed with client error', logMeta);
+      
+      if (res.statusCode >= 400) {
+        requestLogger.warn('Request completed', logMeta);
       } else {
         requestLogger.info('Request completed', logMeta);
       }
-
+      
       return originalSend.call(this, body);
     };
-
-    res.on('finish', () => {
-      const endTime = process.hrtime.bigint();
-      const durationMs = Number(endTime - startTime) / 1_000_000;
-      
-      if (!res.headersSent) {
-        const logMeta = {
-          statusCode: res.statusCode,
-          durationMs: Math.round(durationMs * 100) / 100
-        };
-        
-        if (res.statusCode >= 500) {
-          requestLogger.error('Request finished with server error', logMeta);
-        } else if (res.statusCode >= 400) {
-          requestLogger.warn('Request finished with client error', logMeta);
-        } else {
-          requestLogger.info('Request finished', logMeta);
-        }
-      }
-    });
 
     next();
   };
 }
 
-const loggingService = new LoggingService('backend', {
-  logLevel: config.LOG_LEVEL
-});
-
-module.exports = {
-  LoggingService,
-  loggingService,
-  createRequestLogger
-};
+module.exports = { LoggingService, createRequestLogger };
