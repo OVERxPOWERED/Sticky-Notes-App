@@ -77,16 +77,30 @@ function requestLoggingMiddleware(req, res, next) {
 function sanitizeBody(body) {
   if (!body || typeof body !== 'object') return body;
   
-  const sanitized = { ...body };
-  const sensitiveFields = ['password', 'token', 'secret', 'authorization', 'apiKey', 'creditCard', 'ssn'];
-  
-  for (const field of sensitiveFields) {
-    if (field in sanitized) {
-      sanitized[field] = '[REDACTED]';
+  const sensitiveFields = new Set([
+    'password', 'token', 'secret', 'authorization', 'apiKey', 'creditCard', 'ssn',
+    'accessToken', 'refreshToken', 'apiSecret', 'privateKey'
+  ]);
+
+  const sanitize = (obj) => {
+    if (Array.isArray(obj)) {
+      return obj.map(sanitize);
     }
-  }
-  
-  return sanitized;
+    if (obj !== null && typeof obj === 'object') {
+      const sanitized = {};
+      for (const [key, value] of Object.entries(obj)) {
+        if (sensitiveFields.has(key.toLowerCase())) {
+          sanitized[key] = '[REDACTED]';
+        } else {
+          sanitized[key] = sanitize(value);
+        }
+      }
+      return sanitized;
+    }
+    return obj;
+  };
+
+  return sanitize(body);
 }
 
 function errorLoggingMiddleware(err, req, res, next) {
@@ -102,16 +116,11 @@ function errorLoggingMiddleware(err, req, res, next) {
   if (!res.headersSent) {
     res.status(err.statusCode || 500).json({
       error: {
-        message: err.statusCode ? err.message : 'Internal server error',
+        message: err.statusCode < 500 ? err.message : 'Internal server error',
         correlationId: req.correlationId,
       },
     });
   }
-  
-  next(err);
 }
 
-module.exports = {
-  requestLoggingMiddleware,
-  errorLoggingMiddleware,
-};
+module.exports = { requestLoggingMiddleware, errorLoggingMiddleware };
