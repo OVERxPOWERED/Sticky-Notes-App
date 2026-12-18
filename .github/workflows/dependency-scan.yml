@@ -1,0 +1,268 @@
+name: Dependency Vulnerability Scan
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main, develop]
+  schedule:
+    - cron: '0 2 * * 1'  # Weekly on Monday at 2 AM UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  security-events: write
+  actions: read
+
+jobs:
+  npm-audit:
+    name: npm audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+          cache-dependency-path: |
+            package-lock.json
+            frontend/package-lock.json
+            backend/package-lock.json
+
+      - name: Install root dependencies
+        run: npm ci --ignore-scripts
+        working-directory: .
+
+      - name: Install frontend dependencies
+        run: npm ci --ignore-scripts
+        working-directory: ./frontend
+
+      - name: Install backend dependencies
+        run: npm ci --ignore-scripts
+        working-directory: ./backend
+
+      - name: Run npm audit (root)
+        id: audit-root
+        run: |
+          npm audit --audit-level=high --json > audit-root.json || true
+          echo "audit_exit_code=$?" >> $GITHUB_OUTPUT
+
+      - name: Run npm audit (frontend)
+        id: audit-frontend
+        run: |
+          npm audit --audit-level=high --json > audit-frontend.json || true
+          echo "audit_exit_code=$?" >> $GITHUB_OUTPUT
+        working-directory: ./frontend
+
+      - name: Run npm audit (backend)
+        id: audit-backend
+        run: |
+          npm audit --audit-level=high --json > audit-backend.json || true
+          echo "audit_exit_code=$?" >> $GITHUB_OUTPUT
+        working-directory: ./backend
+
+      - name: Convert npm audit to SARIF
+        id: sarif-conversion
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            const path = require('path');
+
+            function convertNpmAuditToSarif(auditJson, toolName) {
+              const results = [];
+              const vulnerabilities = auditJson.vulnerabilities || {};
+              
+              for (const [pkgName, vuln] of Object.entries(vulnerabilities)) {
+                const severity = vuln.severity || 'moderate';
+                const level = severity === 'critical' || severity === 'high' ? 'error' : 'warning';
+                
+                results.push({
+                  ruleId: `npm-audit-${vuln.via?.[0]?.source || 'unknown'}`,
+                  level,
+                  message: {
+                    text: `${pkgName}@${vuln.version || 'unknown'}: ${vuln.title || 'Vulnerability detected'} (${severity})`
+                  },
+                  locations: [
+                    {
+                      physicalLocation: {
+                        artifactLocation: {
+                          uri: 'package-lock.json',
+                          uriBaseId: '%SRCROOT%'
+                        }
+                      }
+                    }
+                  ],
+                  properties: {
+                    package: pkgName,
+                    version: vuln.version,
+                    severity,
+                    cwe: vuln.cwe,
+                    cvss: vuln.cvss,
+                    via: vuln.via
+                  }
+                });
+              }
+
+              return {
+                version: '2.1.0',
+                $schema: 'https://json.schemastore.org/sarif-2.1.0.json',
+                runs: [
+                  {
+                    tool: {
+                      driver: {
+                        name: toolName,
+                        version: '1.0.0',
+                        informationUri: 'https://docs.npmjs.com/cli/v8/commands/npm-audit',
+                        rules: []
+                      }
+                    },
+                    results,
+                    invocations: [
+                      {
+                        executionSuccessful: true
+                      }
+                    ]
+                  }
+                ]
+              };
+            }
+
+            const auditFiles = [
+              { file: 'audit-root.json', name: 'npm-audit-root', output: 'npm-audit-root.sarif' },
+              { file: 'frontend/audit-frontend.json', name: 'npm-audit-frontend', output: 'npm-audit-frontend.sarif' },
+              { file: 'backend/audit-backend.json', name: 'npm-audit-backend', output: 'npm-audit-backend.sarif' }
+            ];
+
+            for (const audit of auditFiles) {
+              try {
+                if (fs.existsSync(audit.file)) {
+                  const content = fs.readFileSync(audit.file, 'utf8');
+                  const auditData = JSON.parse(content);
+                  const sarif = convertNpmAuditToSarif(auditData, audit.name);
+                  fs.writeFileSync(audit.output, JSON.stringify(sarif, null, 2));
+                  console.log(`Generated ${audit.output}`);
+                }
+              } catch (error) {
+                console.error(`Failed to process ${audit.file}:`, error.message);
+              }
+            }
+
+      - name: Upload SARIF results (root)
+        if: always()
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: npm-audit-root.sarif
+          category: npm-audit-root
+
+      - name: Upload SARIF results (frontend)
+        if: always()
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: frontend/npm-audit-frontend.sarif
+          category: npm-audit-frontend
+
+      - name: Upload SARIF results (backend)
+        if: always()
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: backend/npm-audit-backend.sarif
+          category: npm-audit-backend
+
+      - name: Fail on high/critical vulnerabilities
+        if: |
+          steps.audit-root.outputs.audit_exit_code != 0 ||
+          steps.audit-frontend.outputs.audit_exit_code != 0 ||
+          steps.audit-backend.outputs.audit_exit_code != 0
+        run: |
+          echo "::error::High or critical vulnerabilities found. Check the Security tab for details."
+          exit 1
+
+  owasp-dependency-check:
+    name: OWASP Dependency Check
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Cache OWASP Dependency Check data
+        uses: actions/cache@v4
+        with:
+          path: ~/.dependency-check/data
+          key: dependency-check-data-${{ runner.os }}-${{ hashFiles('**/package-lock.json', '**/pom.xml', '**/build.gradle*') }}
+          restore-keys: |
+            dependency-check-data-${{ runner.os }}-
+
+      - name: Run OWASP Dependency Check
+        uses: dependency-check/Dependency-Check_Action@main
+        id: depcheck
+        with:
+          project: 'My Project'
+          path: '.'
+          format: 'ALL'
+          out: 'reports'
+          args: >
+            --failOnCVSS 7
+            --suppression .github/dependency-check-suppressions.xml
+            --enableRetired
+            --enableExperimental
+            --prettyPrint
+            --scan .
+
+      - name: Upload Dependency Check Report (HTML)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: dependency-check-report-html
+          path: reports/dependency-check-report.html
+          retention-days: 30
+
+      - name: Upload Dependency Check Report (JSON)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: dependency-check-report-json
+          path: reports/dependency-check-report.json
+          retention-days: 30
+
+      - name: Upload Dependency Check Report (SARIF)
+        if: always()
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: reports/dependency-check-report.sarif
+          category: owasp-dependency-check
+
+      - name: Fail build on high severity findings
+        if: steps.depcheck.outputs.exitcode != '0'
+        run: |
+          echo "::error::OWASP Dependency Check found vulnerabilities with CVSS >= 7. Check the artifacts for details."
+          exit 1
+
+  summary:
+    name: Scan Summary
+    needs: [npm-audit, owasp-dependency-check]
+    runs-on: ubuntu-latest
+    if: always()
+    steps:
+      - name: Check job statuses
+        run: |
+          echo "npm-audit: ${{ needs.npm-audit.result }}"
+          echo "owasp-dependency-check: ${{ needs.owasp-dependency-check.result }}"
+          
+          if [[ "${{ needs.npm-audit.result }}" == "failure" ]] || [[ "${{ needs.owasp-dependency-check.result }}" == "failure" ]]; then
+            echo "::error::One or more dependency scans failed. Review the Security tab and workflow artifacts."
+            exit 1
+          fi
+          
+          echo "All dependency scans passed successfully."
