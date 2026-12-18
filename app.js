@@ -8,6 +8,7 @@ import notesRouter from './routes/notes.routes.js';
 import healthRouter from './routes/health.routes.js';
 import cacheMiddleware from './middleware/cache.js';
 import tracingMiddleware from './middleware/tracing.js';
+import { generalLimiter, strictLimiter } from './middleware/rateLimiter.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -37,6 +38,8 @@ app.use('/api-docs', swaggerUi.serve, swaggerUi.setup(swaggerSpec, {
 app.get('/docs', (req, res) => {
   res.redirect('/api-docs');
 });
+
+app.use('/api', generalLimiter);
 
 app.use('/api/notes', cacheMiddleware(30000), notesRouter);
 
